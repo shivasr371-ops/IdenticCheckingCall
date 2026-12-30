@@ -16,15 +16,21 @@ data class NotificationSnapshot(
     val text: String = "",
     val bigText: String = "",
     val subText: String = "",
+    val infoText: String = "",
+    val summaryText: String = "",
     val conversationTitle: String = "",
     val tickerText: String = "",
     val personName: String = "",
+    val peopleNames: List<String> = emptyList(),
     val textLines: String = "",
     val actionTitles: List<String> = emptyList(),
     val category: String? = null,
     val template: String? = null,
     val callStyleType: Int? = null, // 1=INCOMING, 2=ONGOING, 3=SCREENING (from Notification.EXTRA_CALL_TYPE)
     val hasFullScreenIntent: Boolean = false,
+    val hasAnswerIntent: Boolean = false,
+    val hasDeclineIntent: Boolean = false,
+    val hasHangUpIntent: Boolean = false,
     val isOngoingFlag: Boolean = false,
     val isGroupSummary: Boolean = false
 )
@@ -64,15 +70,27 @@ object CallNotificationParser {
         "incoming video call",
         "incoming audio call",
         "incoming video chat",
+        "incoming audio chat",
         "incoming call",
         "is calling you",
         "is calling",
         "is video calling",
+        "is audio calling",
         "started a video chat",
+        "started an audio call",
+        "started a voice call",
+        "started a call",
         "invited you to a video chat",
+        "invited you to a call",
+        "invited you to join",
         "video chat invite",
         "wants to video chat",
+        "join video chat",
+        "join call",
         "call from",
+        "video call from",
+        "voice call from",
+        "audio call from",
         // Ongoing
         "ongoing voice call",
         "ongoing video call",
@@ -90,30 +108,37 @@ object CallNotificationParser {
         "outgoing voice call",
         "outgoing video call",
         "connecting call",
+        "dialing",
         // Missed
         "missed voice call",
         "missed video call",
         "missed audio call",
         "missed video chat",
+        "missed audio chat",
         "missed call",
         // General call markers
         "voice call",
         "video call",
         "audio call",
         "video chat",
+        "audio chat",
         "whatsapp call",
         "whatsapp voice",
         "whatsapp video",
+        "whatsapp audio",
         "instagram call",
         "instagram video",
+        "instagram audio",
         "call ended",
         // Tamil keywords
         "உள்வரும் அழைப்பு",
         "தவறிய அழைப்பு",
         "வீடியோ அழைப்பு",
         "குரல் அழைப்பு",
+        "நடைபெறும் அழைப்பு",
         "அழைப்பு",
-        "அழைக்கிறது"
+        "அழைக்கிறது",
+        "அழைக்கிறார்"
     )
 
     private val incomingKeywords = listOf(
@@ -121,13 +146,25 @@ object CallNotificationParser {
         "is calling you",
         "is calling",
         "is video calling",
+        "is audio calling",
         "started a video chat",
+        "started an audio call",
+        "started a voice call",
+        "started a call",
         "invited you to a video chat",
+        "invited you to a call",
+        "invited you to join",
         "video chat invite",
         "wants to video chat",
+        "join video chat",
+        "join call",
         "call from",
+        "video call from",
+        "voice call from",
+        "audio call from",
         "உள்வரும்",
-        "அழைக்கிறது"
+        "அழைக்கிறது",
+        "அழைக்கிறார்"
     )
 
     private val outgoingKeywords = listOf(
@@ -138,12 +175,15 @@ object CallNotificationParser {
         "dialing"
     )
 
+    private val standaloneCallingRegex = Regex("^calling[.…!]*$", RegexOption.IGNORE_CASE)
+
     private val ongoingKeywords = listOf(
         "ongoing",
         "return to call",
         "tap to return to call",
         "active call",
-        "call in progress"
+        "call in progress",
+        "நடைபெறும் அழைப்பு"
     )
 
     private val missedKeywords = listOf(
@@ -181,17 +221,21 @@ object CallNotificationParser {
         "incoming video call",
         "incoming audio call",
         "incoming video chat",
+        "incoming audio chat",
         "missed call",
         "missed voice call",
         "missed video call",
         "missed audio call",
         "missed video chat",
+        "missed audio chat",
         "voice call",
         "video call",
         "audio call",
         "video chat",
+        "audio chat",
         "call",
-        "tap to return to call"
+        "tap to return to call",
+        "unknown"
     )
 
     fun resolveAppSource(packageName: String): AppSource? = when (packageName) {
@@ -200,50 +244,71 @@ object CallNotificationParser {
         else -> null
     }
 
+    fun isGenericCallerName(name: String, appSource: AppSource): Boolean {
+        val lower = name.trim().lowercase(Locale.ROOT)
+        return lower.isEmpty() ||
+            lower in genericTitles ||
+            lower == "${appSource.displayName.lowercase(Locale.ROOT)} caller"
+    }
+
     fun parse(snapshot: NotificationSnapshot): ParsedCallEvent? {
         val appSource = resolveAppSource(snapshot.packageName) ?: return null
 
-        val allText = listOf(
-            snapshot.personName,
-            snapshot.title,
-            snapshot.bigTitle,
-            snapshot.conversationTitle,
-            snapshot.text,
-            snapshot.bigText,
-            snapshot.subText,
-            snapshot.tickerText,
-            snapshot.textLines
-        ).filter { it.isNotBlank() }.joinToString(" ")
+        val allText = buildList {
+            add(snapshot.personName)
+            addAll(snapshot.peopleNames)
+            add(snapshot.title)
+            add(snapshot.bigTitle)
+            add(snapshot.conversationTitle)
+            add(snapshot.text)
+            add(snapshot.bigText)
+            add(snapshot.subText)
+            add(snapshot.infoText)
+            add(snapshot.summaryText)
+            add(snapshot.tickerText)
+            add(snapshot.textLines)
+        }.filter { it.isNotBlank() }.joinToString(" ")
 
         val combinedLower = allText.lowercase(Locale.ROOT)
         val actionsLower = snapshot.actionTitles.map { it.trim().lowercase(Locale.ROOT) }
 
-        val hasAnswerAction = actionsLower.any { a -> answerActionKeywords.any { a.contains(it) } }
-        val hasDeclineAction = actionsLower.any { a -> declineActionKeywords.any { a.contains(it) } }
-        val isCallStyle = snapshot.template == TEMPLATE_CALL_STYLE || snapshot.callStyleType != null
+        val hasAnswerAction = snapshot.hasAnswerIntent ||
+            actionsLower.any { a -> answerActionKeywords.any { a.contains(it) } }
+        val hasDeclineAction = snapshot.hasDeclineIntent ||
+            actionsLower.any { a -> declineActionKeywords.any { a.contains(it) } }
+        val isCallStyle = snapshot.template == TEMPLATE_CALL_STYLE ||
+            snapshot.callStyleType != null ||
+            snapshot.hasAnswerIntent ||
+            snapshot.hasDeclineIntent ||
+            snapshot.hasHangUpIntent
         val isCallCategory = snapshot.category == CATEGORY_CALL || snapshot.category == CATEGORY_MISSED_CALL
+
+        val isStandaloneCalling = standaloneCallingRegex.matches(snapshot.text.trim()) ||
+            standaloneCallingRegex.matches(snapshot.bigText.trim())
 
         val isCall = isCallCategory ||
             isCallStyle ||
             snapshot.hasFullScreenIntent ||
             (hasAnswerAction && hasDeclineAction) ||
+            isStandaloneCalling ||
             callKeywords.any { combinedLower.contains(it) }
 
         if (!isCall) return null
 
-        // Skip generic missed-call bundle summaries unless it's explicitly an active call.
-        if (snapshot.isGroupSummary && !isCallCategory && !isCallStyle && !snapshot.hasFullScreenIntent) {
+        // Skip generic missed-call bundle summaries unless it's clearly an incoming/active call notification.
+        if (snapshot.isGroupSummary &&
+            !isCallCategory &&
+            !isCallStyle &&
+            !snapshot.hasFullScreenIntent &&
+            !hasAnswerAction &&
+            !hasDeclineAction
+        ) {
             return null
         }
 
         // Determine exact phase & call type (incoming calls get highest priority when Answer/CallStyle/fullScreenIntent is present!)
         val isMissed = snapshot.category == CATEGORY_MISSED_CALL ||
             missedKeywords.any { combinedLower.contains(it) }
-
-        val isOngoing = !isMissed && (
-            snapshot.callStyleType == CALL_STYLE_ONGOING ||
-                ongoingKeywords.any { combinedLower.contains(it) }
-            )
 
         val isExplicitIncoming = !isMissed && (
             snapshot.callStyleType == CALL_STYLE_INCOMING ||
@@ -253,14 +318,23 @@ object CallNotificationParser {
                 incomingKeywords.any { combinedLower.contains(it) }
             )
 
-        val isExplicitOutgoing = !isMissed && !isExplicitIncoming && (
-            outgoingKeywords.any { combinedLower.contains(it) } ||
+        val isOngoing = !isMissed && !isExplicitIncoming && (
+            snapshot.callStyleType == CALL_STYLE_ONGOING ||
+                ongoingKeywords.any { combinedLower.contains(it) }
+            )
+
+        // Edge case: if an ongoing CallStyle notification ALSO carries ongoing keywords, it IS ongoing.
+        val isCallStyleOngoing = !isMissed && snapshot.callStyleType == CALL_STYLE_ONGOING
+
+        val isExplicitOutgoing = !isMissed && !isExplicitIncoming && !isCallStyleOngoing && (
+            isStandaloneCalling ||
+                outgoingKeywords.any { combinedLower.contains(it) } ||
                 combinedLower.contains("ringing")
             )
 
         val phase = when {
             isMissed -> CallPhase.MISSED
-            isOngoing -> CallPhase.ONGOING
+            isCallStyleOngoing || isOngoing -> CallPhase.ONGOING
             isExplicitIncoming -> CallPhase.RINGING_INCOMING
             isExplicitOutgoing -> CallPhase.RINGING_OUTGOING
             else -> CallPhase.RINGING_INCOMING
@@ -288,13 +362,14 @@ object CallNotificationParser {
         snapshot: NotificationSnapshot,
         appSource: AppSource
     ): Pair<String, String> {
-        val candidates = listOf(
-            snapshot.personName,
-            snapshot.title,
-            snapshot.bigTitle,
-            snapshot.conversationTitle,
-            snapshot.tickerText
-        )
+        val candidates = buildList {
+            add(snapshot.personName)
+            addAll(snapshot.peopleNames)
+            add(snapshot.title)
+            add(snapshot.bigTitle)
+            add(snapshot.conversationTitle)
+            add(snapshot.tickerText)
+        }
 
         var caller = candidates
             .map { it.trim() }
@@ -302,23 +377,26 @@ object CallNotificationParser {
             .orEmpty()
 
         if (caller.isEmpty()) {
-            val cleanedFromText = snapshot.text.ifBlank { snapshot.bigText }
+            val cleanedFromText = listOf(snapshot.text, snapshot.bigText, snapshot.summaryText, snapshot.infoText)
+                .firstOrNull { it.isNotBlank() }
+                .orEmpty()
                 .trim()
                 .replace(Regex("(?i)(incoming|ongoing|missed|outgoing)\\s+(voice|video|audio)?\\s*(call|chat)\\s*(from)?"), "")
                 .replace(Regex("(?i)tap to return to call"), "")
-                .replace(Regex("(?i)is (video )?calling( you)?"), "")
-                .replace(Regex("(?i)started a video chat"), "")
-                .replace(Regex("(?i)invited you to a video chat"), "")
+                .replace(Regex("(?i)is (video |audio )?calling( you)?"), "")
+                .replace(Regex("(?i)started (a video chat|an audio call|a voice call|a call)"), "")
+                .replace(Regex("(?i)invited you to (a video chat|a call|join)"), "")
                 .replace(Regex("(?i)wants to video chat"), "")
                 .trim(' ', '-', ':', '•', '.')
             caller = cleanedFromText
         }
 
-        // Also strip trailing "is calling you" from title if Instagram placed the full sentence in title
+        // Also strip trailing call sentences if Instagram/WhatsApp placed the full sentence in title
         caller = caller
-            .replace(Regex("(?i)\\s+is (video )?calling( you)?$"), "")
-            .replace(Regex("(?i)\\s+started a video chat$"), "")
-            .replace(Regex("(?i)\\s+invited you to a video chat$"), "")
+            .replace(Regex("(?i)\\s+is (video |audio )?calling( you)?$"), "")
+            .replace(Regex("(?i)\\s+started (a video chat|an audio call|a voice call|a call)$"), "")
+            .replace(Regex("(?i)\\s+invited you to (a video chat|a call|join)$"), "")
+            .replace(Regex("(?i)\\s+wants to video chat$"), "")
             .trim()
 
         if (caller.isEmpty() || caller.lowercase(Locale.ROOT) in genericTitles) {

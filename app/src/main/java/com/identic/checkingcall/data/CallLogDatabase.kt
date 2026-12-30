@@ -104,6 +104,24 @@ class CallLogDatabase private constructor(context: Context) :
         writableDatabase.update(TABLE_CALLS, values, "$COL_ID = ?", arrayOf(id.toString()))
     }
 
+    @Synchronized
+    fun updateCallerInfo(id: Long, contactName: String, contactKey: String, phoneOrHandle: String) {
+        val values = ContentValues().apply {
+            put(COL_CONTACT_NAME, contactName.trim().ifEmpty { "Unknown" })
+            put(COL_CONTACT_KEY, contactKey)
+            put(COL_PHONE_OR_HANDLE, phoneOrHandle.trim())
+        }
+        writableDatabase.update(TABLE_CALLS, values, "$COL_ID = ?", arrayOf(id.toString()))
+    }
+
+    @Synchronized
+    fun reopenCallAsOngoing(id: Long) {
+        val values = ContentValues().apply {
+            put(COL_IS_ONGOING, 1)
+        }
+        writableDatabase.update(TABLE_CALLS, values, "$COL_ID = ?", arrayOf(id.toString()))
+    }
+
     /** Prevents duplicate missed-call rows when WhatsApp/Instagram re-post summary notifications. */
     @Synchronized
     fun hasRecentCall(

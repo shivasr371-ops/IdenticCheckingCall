@@ -211,4 +211,95 @@ class CallNotificationParserTest {
         )
         assertNull(CallNotificationParser.parse(other))
     }
+
+    @Test
+    fun whatsappIncomingCall_answerIntentWithoutEnglishButtons_detectedAsIncoming() {
+        val snap = NotificationSnapshot(
+            packageName = CallNotificationParser.PKG_WHATSAPP,
+            title = "WhatsApp",
+            text = "Call",
+            peopleNames = listOf("Ravi Shankar"),
+            hasAnswerIntent = true,
+            hasDeclineIntent = true,
+            category = CallNotificationParser.CATEGORY_CALL,
+            isGroupSummary = true
+        )
+        val parsed = CallNotificationParser.parse(snap)
+        assertNotNull(parsed)
+        assertEquals(AppSource.WHATSAPP, parsed!!.appSource)
+        assertEquals(CallType.INCOMING, parsed.callType)
+        assertEquals(CallPhase.RINGING_INCOMING, parsed.phase)
+        assertEquals("Ravi Shankar", parsed.callerName)
+    }
+
+    @Test
+    fun whatsappOutgoingCall_standaloneCallingWithoutEllipsis_detectedAsOutgoing() {
+        val snap = NotificationSnapshot(
+            packageName = CallNotificationParser.PKG_WHATSAPP,
+            title = "Naveen",
+            text = "Calling",
+            category = CallNotificationParser.CATEGORY_CALL
+        )
+        val parsed = CallNotificationParser.parse(snap)
+        assertNotNull(parsed)
+        assertEquals(CallType.OUTGOING, parsed!!.callType)
+        assertEquals(CallPhase.RINGING_OUTGOING, parsed.phase)
+        assertEquals("Naveen", parsed.callerName)
+    }
+
+    @Test
+    fun whatsappBusinessIncomingCall_tamilAzhaikkirar_detectedAsIncoming() {
+        val snap = NotificationSnapshot(
+            packageName = CallNotificationParser.PKG_WHATSAPP_BUSINESS,
+            title = "சிவா",
+            text = "குரல் அழைப்பு அழைக்கிறார்",
+            category = CallNotificationParser.CATEGORY_CALL
+        )
+        val parsed = CallNotificationParser.parse(snap)
+        assertNotNull(parsed)
+        assertEquals(AppSource.WHATSAPP, parsed!!.appSource)
+        assertEquals(CallType.INCOMING, parsed.callType)
+        assertEquals(CallPhase.RINGING_INCOMING, parsed.phase)
+        assertEquals("சிவா", parsed.callerName)
+    }
+
+    @Test
+    fun instagramIncomingAudioCall_startedAnAudioCall_detectedAsIncoming() {
+        val snap = NotificationSnapshot(
+            packageName = CallNotificationParser.PKG_INSTAGRAM,
+            title = "Deepak started an audio call",
+            text = "Tap to join"
+        )
+        val parsed = CallNotificationParser.parse(snap)
+        assertNotNull(parsed)
+        assertEquals(AppSource.INSTAGRAM, parsed!!.appSource)
+        assertEquals(CallType.INCOMING, parsed.callType)
+        assertEquals(CallPhase.RINGING_INCOMING, parsed.phase)
+        assertEquals("Deepak", parsed.callerName)
+    }
+
+    @Test
+    fun instagramIncomingCall_hasAnswerIntent_detectedAsIncoming() {
+        val snap = NotificationSnapshot(
+            packageName = CallNotificationParser.PKG_INSTAGRAM,
+            title = "kavya_official",
+            text = "Audio chat",
+            hasAnswerIntent = true,
+            hasDeclineIntent = true
+        )
+        val parsed = CallNotificationParser.parse(snap)
+        assertNotNull(parsed)
+        assertEquals(AppSource.INSTAGRAM, parsed!!.appSource)
+        assertEquals(CallType.INCOMING, parsed.callType)
+        assertEquals(CallPhase.RINGING_INCOMING, parsed.phase)
+        assertEquals("kavya_official", parsed.callerName)
+    }
+
+    @Test
+    fun genericCallerNameCheck_identifiesPlaceholderVsRealName() {
+        assertEquals(true, CallNotificationParser.isGenericCallerName("WhatsApp Caller", AppSource.WHATSAPP))
+        assertEquals(true, CallNotificationParser.isGenericCallerName("Instagram", AppSource.INSTAGRAM))
+        assertEquals(true, CallNotificationParser.isGenericCallerName("", AppSource.WHATSAPP))
+        assertEquals(false, CallNotificationParser.isGenericCallerName("Karthik Kumar", AppSource.WHATSAPP))
+    }
 }
