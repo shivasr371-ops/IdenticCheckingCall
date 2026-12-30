@@ -222,11 +222,18 @@ class MainActivity : AppCompatActivity() {
     private fun refreshPermissionBanner() {
         val enabled = isNotificationAccessEnabled()
         if (enabled) {
+            if (!CallNotificationListenerService.isConnected) {
+                CallNotificationListenerService.requestRebindSafe(this)
+            }
             binding.cardPermission.visibility = View.VISIBLE
-            binding.tvPermissionTitle.text = "Silent Logging Active"
+            binding.tvPermissionTitle.text = if (CallNotificationListenerService.isConnected) {
+                "Silent Logging Active"
+            } else {
+                "Connecting Call Logger..."
+            }
             binding.tvPermissionTitle.setTextColor(ContextCompat.getColor(this, R.color.scale_green))
             binding.tvPermissionSub.text =
-                "Tracking WhatsApp & Instagram calls automatically. Zero notifications • Google Pay safe."
+                "Tracking incoming & outgoing WhatsApp & Instagram calls. Zero notifications • Google Pay safe."
             binding.btnEnableAccess.text = "Active"
             binding.btnEnableAccess.alpha = 0.8f
         } else {
