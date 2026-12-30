@@ -1,6 +1,7 @@
 package com.identic.checkingcall.service
 
 import android.app.Notification
+import android.app.Person
 import android.content.Intent
 import android.os.Build
 import android.service.notification.NotificationListenerService
@@ -10,13 +11,12 @@ import com.identic.checkingcall.data.CallLogDatabase
 import com.identic.checkingcall.model.AppSource
 import com.identic.checkingcall.model.CallRecord
 import com.identic.checkingcall.model.CallType
-import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Silent, zero-notification background listener that ONLY inspects notifications
- * from WhatsApp, WhatsApp Business, and Instagram to log call caller/number,
- * call type (incoming / outgoing / missed), start/end time, and duration.
+ * from WhatsApp, WhatsApp Business, and Instagram to log BOTH incoming & outgoing
+ * calls (plus missed calls), start/end time, and accurate talk duration.
  *
  * - Never records audio.
  * - Never uses AccessibilityService or Screen Overlay (100% Google Pay safe).
@@ -26,21 +26,27 @@ class CallNotificationListenerService : NotificationListenerService() {
 
     private lateinit var db: CallLogDatabase
 
-    /** Maps notification key -> active database row id while a call is ringing/ongoing. */
-    private val activeCalls = ConcurrentHashMap<String, ActiveCallSession>()
+    /** Maps notification key -> active call session while ringing or ongoing. */
+    private val activeByKey = ConcurrentHashMap<String, ActiveCallSession>()
+
+    /** Maps contactKey -> active call session to merge incoming->ongoing key swaps seamlessly. */
+    private val activeByContact = ConcurrentHashMap<String, ActiveCallSession>()
 
     private data class ActiveCallSession(
         val rowId: Long,
+        var notifKey: String,
         val contactKey: String,
         val appSource: AppSource,
         var callType: CallType,
-        val startTimeMs: Long
+        var phase: CallPhase,
+        val startTimeMs: Long,
+        var talkStartTimeMs: Long? = null,
+        var lastUpdatedMs: Long = startTimeMs
     )
 
     override fun onCreate() {
         super.onCreate()
         db = CallLogDatabase.getInstance(this)
-        // Safely close any calls stranded > 4 hours ago (e.g., if phone shut down mid-call).
         try {
             db.closeStaleOngoingCalls(System.currentTimeMillis() - 4L * 60L * 60L * 1000L)
         } catch (_: Exception) {
@@ -51,6 +57,14 @@ class CallNotificationListenerService : NotificationListenerService() {
     override fun onListenerConnected() {
         super.onListenerConnected()
         isConnected = true
+        // Pick up any call that was already ringing/ongoing when listener connected
+        try {
+            activeNotifications?.forEach { sbn ->
+                onNotificationPosted(sbn)
+            }
+        } catch (_: Exception) {
+            // Safe ignore
+        }
         notifyUiChanged()
     }
 
@@ -63,14 +77,12 @@ class CallNotificationListenerService : NotificationListenerService() {
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         if (sbn == null) return
         val pkg = sbn.packageName ?: return
-        val appSource = when (pkg) {
-            PKG_WHATSAPP, PKG_WHATSAPP_BUSINESS -> AppSource.WHATSAPP
-            PKG_INSTAGRAM -> AppSource.INSTAGRAM
-            else -> return
-        }
+        if (CallNotificationParser.resolveAppSource(pkg) == null) return
 
         try {
-            processCallNotification(sbn, appSource)
+            val snapshot = buildSnapshot(sbn) ?: return
+            val parsed = CallNotificationParser.parse(snapshot) ?: return
+            handleParsedEvent(sbn, parsed)
         } catch (_: Exception) {
             // Guarantee listener never crashes or destabilizes Android / other apps
         }
@@ -79,61 +91,149 @@ class CallNotificationListenerService : NotificationListenerService() {
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
         if (sbn == null) return
         val key = sbn.key ?: return
-        val session = activeCalls.remove(key) ?: return
+        val session = activeByKey.remove(key) ?: return
+
         try {
             val now = System.currentTimeMillis()
-            val elapsedSec = (now - session.startTimeMs) / 1000L
-            // Only treat as completed call if it had real duration or was already accepted
-            db.finalizeCall(session.rowId, now)
-            if (elapsedSec >= 0L) {
-                notifyUiChanged()
+            // Only finalize if another key didn't already take over this same call session
+            if (session.notifKey != key) return
+
+            // Remove contact mapping if it still points to this session
+            if (activeByContact[session.contactKey]?.rowId == session.rowId) {
+                activeByContact.remove(session.contactKey)
             }
+
+            // If a call was never confirmed as ongoing and ended in < 2 seconds without missed notif,
+            // still record accurate end time. If missed arrives right after, it updates cleanly.
+            val effectiveStart = session.talkStartTimeMs ?: session.startTimeMs
+            if (now >= effectiveStart) {
+                db.finalizeCall(session.rowId, now, session.callType)
+            } else {
+                db.finalizeCall(session.rowId, now, session.callType)
+            }
+            notifyUiChanged()
         } catch (_: Exception) {
             // Safe cleanup
         }
     }
 
-    private fun processCallNotification(sbn: StatusBarNotification, appSource: AppSource) {
-        val notification = sbn.notification ?: return
-        val extras = notification.extras ?: return
+    private fun buildSnapshot(sbn: StatusBarNotification): NotificationSnapshot? {
+        val notification = sbn.notification ?: return null
+        val extras = notification.extras ?: return null
 
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
+        val bigTitle = extras.getCharSequence(Notification.EXTRA_TITLE_BIG)?.toString()?.trim().orEmpty()
         val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
+        val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim().orEmpty()
         val subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.trim().orEmpty()
-        val combinedLower = "$title $text $subText".lowercase(Locale.ROOT)
+        val convTitle = extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()?.trim().orEmpty()
+        val ticker = notification.tickerText?.toString()?.trim().orEmpty()
 
-        // Filter out non-call notifications (regular chat messages, media, backups, etc.)
-        if (!isCallNotification(notification, combinedLower)) return
+        val textLines = try {
+            extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
+                ?.joinToString(" ") { it?.toString().orEmpty() }
+                ?.trim()
+                .orEmpty()
+        } catch (_: Exception) {
+            ""
+        }
 
-        // Ignore generic group summary notifications like "2 missed calls"
-        val isSummary = (notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0
-        if (isSummary) return
+        val personName = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            try {
+                @Suppress("DEPRECATION")
+                val person = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    extras.getParcelable(Notification.EXTRA_CALL_PERSON, Person::class.java)
+                } else {
+                    extras.getParcelable(Notification.EXTRA_CALL_PERSON)
+                }
+                person?.name?.toString()?.trim().orEmpty()
+            } catch (_: Exception) {
+                ""
+            }
+        } else {
+            ""
+        }
 
+        val callStyleType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            try {
+                if (extras.containsKey(Notification.EXTRA_CALL_TYPE)) {
+                    extras.getInt(Notification.EXTRA_CALL_TYPE)
+                } else {
+                    null
+                }
+            } catch (_: Exception) {
+                null
+            }
+        } else {
+            null
+        }
+
+        val template = try {
+            extras.getString(Notification.EXTRA_TEMPLATE)
+        } catch (_: Exception) {
+            null
+        }
+
+        val actionTitles = try {
+            notification.actions?.mapNotNull { it?.title?.toString()?.trim() }.orEmpty()
+        } catch (_: Exception) {
+            emptyList()
+        }
+
+        val isOngoingFlag = (notification.flags and Notification.FLAG_ONGOING_EVENT) != 0
+        val isGroupSummary = (notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0
+
+        return NotificationSnapshot(
+            packageName = sbn.packageName.orEmpty(),
+            title = title,
+            bigTitle = bigTitle,
+            text = text,
+            bigText = bigText,
+            subText = subText,
+            conversationTitle = convTitle,
+            tickerText = ticker,
+            personName = personName,
+            textLines = textLines,
+            actionTitles = actionTitles,
+            category = notification.category,
+            template = template,
+            callStyleType = callStyleType,
+            hasFullScreenIntent = notification.fullScreenIntent != null,
+            isOngoingFlag = isOngoingFlag,
+            isGroupSummary = isGroupSummary
+        )
+    }
+
+    private fun handleParsedEvent(sbn: StatusBarNotification, parsed: ParsedCallEvent) {
         val now = System.currentTimeMillis()
-        val notifKey = sbn.key ?: "${appSource.code}_${sbn.id}"
+        val notifKey = sbn.key ?: "${parsed.appSource.code}_${sbn.id}"
+        val contactKey = CallLogDatabase.normalizeContactKey(
+            parsed.appSource,
+            parsed.callerName,
+            parsed.phoneOrHandle
+        )
 
-        val callType = detectCallType(combinedLower)
-        val (callerName, phoneOrHandle) = extractCallerInfo(title, text, appSource)
-        val contactKey = CallLogDatabase.normalizeContactKey(appSource, callerName, phoneOrHandle)
-
-        // If it's a missed call notification, log it once (dedup within 60 seconds).
-        if (callType == CallType.MISSED) {
-            val active = activeCalls.remove(notifKey)
+        // 1. Handle MISSED call
+        if (parsed.phase == CallPhase.MISSED) {
+            val active = activeByKey.remove(notifKey) ?: activeByContact.remove(contactKey)
             if (active != null) {
+                activeByKey.remove(active.notifKey)
+                activeByContact.remove(active.contactKey)
                 db.finalizeCall(active.rowId, now, CallType.MISSED)
                 notifyUiChanged()
                 return
             }
-            if (!db.hasRecentCall(contactKey, appSource, CallType.MISSED, now - 60_000L)) {
+            if (!db.hasRecentCall(contactKey, parsed.appSource, CallType.MISSED, now - 60_000L)) {
+                val ts = sbn.postTime.takeIf { it > 0L } ?: now
                 db.insertCall(
                     CallRecord(
-                        contactName = callerName,
+                        contactName = parsed.callerName,
                         contactKey = contactKey,
-                        phoneOrHandle = phoneOrHandle,
-                        appSource = appSource,
+                        phoneOrHandle = parsed.phoneOrHandle,
+                        appSource = parsed.appSource,
                         callType = CallType.MISSED,
-                        startTimeMs = sbn.postTime.takeIf { it > 0L } ?: now,
-                        endTimeMs = sbn.postTime.takeIf { it > 0L } ?: now,
+                        startTimeMs = ts,
+                        endTimeMs = ts,
                         durationSec = 0L,
                         isOngoing = false
                     )
@@ -143,131 +243,77 @@ class CallNotificationListenerService : NotificationListenerService() {
             return
         }
 
-        // If there is already an active session for this notification key, just update call type if refined.
-        val existing = activeCalls[notifKey]
+        // 2. Check for an existing active session by notification key OR same caller within 25s
+        //    (Crucial because WhatsApp/Instagram often swap notif keys when an incoming call is answered!)
+        val existingByKey = activeByKey[notifKey]
+        val existingByContact = activeByContact[contactKey]?.takeIf {
+            now - it.lastUpdatedMs < 25_000L
+        }
+        val existing = existingByKey ?: existingByContact
+
         if (existing != null) {
-            if (existing.callType != callType && callType == CallType.OUTGOING) {
-                existing.callType = callType
-                db.upgradeCallType(existing.rowId, callType)
+            // Re-bind notification key if WhatsApp/Instagram swapped it during Incoming -> Ongoing transition
+            if (existing.notifKey != notifKey) {
+                activeByKey.remove(existing.notifKey)
+                existing.notifKey = notifKey
+                activeByKey[notifKey] = existing
+            }
+            existing.lastUpdatedMs = now
+
+            // Preserve INCOMING vs OUTGOING when transitioning to ONGOING!
+            if (parsed.phase == CallPhase.ONGOING && existing.phase != CallPhase.ONGOING) {
+                existing.phase = CallPhase.ONGOING
+                existing.talkStartTimeMs = now
+            } else if (existing.phase == CallPhase.RINGING_INCOMING && parsed.phase == CallPhase.RINGING_OUTGOING) {
+                existing.callType = CallType.OUTGOING
+                existing.phase = CallPhase.RINGING_OUTGOING
+                db.upgradeCallType(existing.rowId, CallType.OUTGOING)
+            } else if (existing.phase == CallPhase.RINGING_OUTGOING && parsed.phase == CallPhase.RINGING_INCOMING) {
+                existing.callType = CallType.INCOMING
+                existing.phase = CallPhase.RINGING_INCOMING
+                db.upgradeCallType(existing.rowId, CallType.INCOMING)
             }
             return
         }
 
-        // Deduplicate rapid reposts for same caller within 20 seconds.
-        val startMs = if (notification.`when` > 0L && notification.`when` <= now && now - notification.`when` < 3600_000L) {
-            notification.`when`
+        // 3. Brand new call (Incoming, Outgoing, or already-Ongoing!)
+        val notifWhen = sbn.notification?.`when` ?: 0L
+        val startMs = if (notifWhen > 0L && notifWhen <= now && now - notifWhen < 3600_000L) {
+            notifWhen
         } else {
             sbn.postTime.takeIf { it > 0L } ?: now
         }
 
         val rowId = db.insertCall(
             CallRecord(
-                contactName = callerName,
+                contactName = parsed.callerName,
                 contactKey = contactKey,
-                phoneOrHandle = phoneOrHandle,
-                appSource = appSource,
-                callType = callType,
+                phoneOrHandle = parsed.phoneOrHandle,
+                appSource = parsed.appSource,
+                callType = parsed.callType,
                 startTimeMs = startMs,
                 endTimeMs = startMs,
                 durationSec = 0L,
                 isOngoing = true
             )
         )
+
         if (rowId > 0L) {
-            activeCalls[notifKey] = ActiveCallSession(
+            val session = ActiveCallSession(
                 rowId = rowId,
+                notifKey = notifKey,
                 contactKey = contactKey,
-                appSource = appSource,
-                callType = callType,
-                startTimeMs = startMs
+                appSource = parsed.appSource,
+                callType = parsed.callType,
+                phase = parsed.phase,
+                startTimeMs = startMs,
+                talkStartTimeMs = if (parsed.phase == CallPhase.ONGOING) startMs else null,
+                lastUpdatedMs = now
             )
+            activeByKey[notifKey] = session
+            activeByContact[contactKey] = session
             notifyUiChanged()
         }
-    }
-
-    private fun isCallNotification(notification: Notification, combinedLower: String): Boolean {
-        if (notification.category == Notification.CATEGORY_CALL) return true
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-            notification.category == Notification.CATEGORY_MISSED_CALL
-        ) return true
-
-        val callKeywords = listOf(
-            "incoming voice call",
-            "incoming video call",
-            "incoming audio call",
-            "incoming call",
-            "ongoing voice call",
-            "ongoing video call",
-            "ongoing audio call",
-            "ongoing call",
-            "missed voice call",
-            "missed video call",
-            "missed audio call",
-            "missed call",
-            "calling…",
-            "calling...",
-            "ringing",
-            "return to call",
-            "tap to return to call",
-            "video chat",
-            "audio call",
-            "voice call",
-            "video call",
-            "call ended",
-            // Tamil keywords
-            "அழைப்பு",
-            "தவறிய அழைப்பு",
-            "வீடியோ அழைப்பு",
-            "குரல் அழைப்பு"
-        )
-        return callKeywords.any { combinedLower.contains(it) }
-    }
-
-    private fun detectCallType(combinedLower: String): CallType {
-        return when {
-            combinedLower.contains("missed") || combinedLower.contains("தவறிய") -> CallType.MISSED
-            combinedLower.contains("calling…") ||
-                combinedLower.contains("calling...") ||
-                combinedLower.contains("ringing") ||
-                combinedLower.contains("outgoing") -> CallType.OUTGOING
-            else -> CallType.INCOMING
-        }
-    }
-
-    private fun extractCallerInfo(title: String, text: String, appSource: AppSource): Pair<String, String> {
-        val genericTitles = setOf(
-            "whatsapp",
-            "whatsapp business",
-            "instagram",
-            "ongoing call",
-            "incoming call",
-            "incoming voice call",
-            "incoming video call",
-            "missed call",
-            "missed voice call",
-            "missed video call",
-            "voice call",
-            "video call",
-            "audio call"
-        )
-
-        var caller = title.trim()
-        if (caller.isEmpty() || caller.lowercase(Locale.ROOT) in genericTitles) {
-            caller = text.trim()
-                .replace(Regex("(?i)(incoming|ongoing|missed)\\s+(voice|video|audio)?\\s*call\\s*(from)?"), "")
-                .replace(Regex("(?i)tap to return to call"), "")
-                .trim(' ', '-', ':', '•')
-        }
-        if (caller.isEmpty()) {
-            caller = "${appSource.displayName} Caller"
-        }
-
-        val phoneRegex = Regex("\\+?\\d[\\d\\s\\-()]{6,}\\d")
-        val foundPhone = phoneRegex.find(caller)?.value?.trim()
-            ?: phoneRegex.find(text)?.value?.trim()
-            ?: ""
-
-        return caller to foundPhone
     }
 
     private fun notifyUiChanged() {
@@ -280,9 +326,6 @@ class CallNotificationListenerService : NotificationListenerService() {
 
     companion object {
         const val ACTION_CALLS_UPDATED = "com.identic.checkingcall.CALLS_UPDATED"
-        private const val PKG_WHATSAPP = "com.whatsapp"
-        private const val PKG_WHATSAPP_BUSINESS = "com.whatsapp.w4b"
-        private const val PKG_INSTAGRAM = "com.instagram.android"
 
         @Volatile
         var isConnected: Boolean = false

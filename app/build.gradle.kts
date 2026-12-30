@@ -11,8 +11,8 @@ android {
         applicationId = "com.identic.checkingcall"
         minSdk = 24
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -52,4 +52,5 @@ dependencies {
     implementation("androidx.recyclerview:recyclerview:1.3.2")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.4")
     implementation("androidx.localbroadcastmanager:localbroadcastmanager:1.1.0")
+    testImplementation("junit:junit:4.13.2")
 }
