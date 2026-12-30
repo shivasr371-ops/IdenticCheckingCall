@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.IdenticCheckingCall" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="android:windowBackground">@color/bg_pitch_black</item>
+        <item name="android:statusBarColor">@color/wa_header_green</item>
+        <item name="android:navigationBarColor">@color/bg_pitch_black</item>
+        <item name="colorPrimary">@color/scale_green</item>
+        <item name="colorOnPrimary">@color/bg_pitch_black</item>
+        <item name="colorSurface">@color/bg_card</item>
+        <item name="colorOnSurface">@color/text_primary</item>
+    </style>
+</resources>

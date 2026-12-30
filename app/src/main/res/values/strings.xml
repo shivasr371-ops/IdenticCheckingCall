@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Identic Checking Call</string>
+    <string name="notification_listener_label">Identic Checking Call Logger</string>
+    <string name="tagline">WhatsApp &amp; Instagram Call Scale • Permanent Log</string>
+    <string name="read_only_badge">Permanent • No Delete</string>
+</resources>

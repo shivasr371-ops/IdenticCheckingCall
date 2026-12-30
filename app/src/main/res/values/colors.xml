@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Authentic WhatsApp Dark Theme Palette -->
+    <color name="wa_header_green">#075E54</color>
+    <color name="wa_header_teal">#128C7E</color>
+    <color name="wa_accent_green">#00A884</color>
+
+    <color name="bg_pitch_black">#0B141A</color>
+    <color name="bg_surface">#111B21</color>
+    <color name="bg_card">#1F2C34</color>
+    <color name="bg_card_elevated">#202C33</color>
+    <color name="stroke_subtle">#2A3942</color>
+
+    <color name="text_primary">#E9EDEF</color>
+    <color name="text_secondary">#AEBAC1</color>
+    <color name="text_muted">#8696A0</color>
+
+    <color name="scale_green">#25D366</color>
+    <color name="scale_green_dark">#00A884</color>
+    <color name="scale_track">#2A3942</color>
+
+    <color name="whatsapp_green">#25D366</color>
+    <color name="instagram_pink">#E1306C</color>
+
+    <color name="status_incoming">#53BDEB</color>
+    <color name="status_outgoing">#25D366</color>
+    <color name="status_missed">#F15C6D</color>
+    <color name="status_warn">#FFD279</color>
+</resources>

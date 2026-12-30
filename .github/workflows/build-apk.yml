@@ -1,0 +1,56 @@
+name: Build Identic Checking Call APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.8'
+
+      - name: Build Debug APK
+        run: gradle assembleDebug --no-daemon
+
+      - name: Rename APK cleanly
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk IdenticCheckingCall.apk
+          ls -lh IdenticCheckingCall.apk
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: IdenticCheckingCall-APK
+          path: IdenticCheckingCall.apk
+
+      - name: Publish Direct Download Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.0
+          name: Identic Checking Call v1.0.0
+          body: |
+            **Identic Checking Call (Android APK)**
+            - WhatsApp & Instagram call logger (Incoming / Outgoing / Missed)
+            - Date-wise green talk-time scale & Highest-to-Lowest ranking
+            - Permanent log (No delete option inside app)
+            - Zero app notifications • Google Pay / UPI safe (No Accessibility / No Overlay)
+          files: IdenticCheckingCall.apk
+          draft: false
+          prerelease: false

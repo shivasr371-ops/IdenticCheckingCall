@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!--
+        ZERO risky permissions:
+        - NO AccessibilityService
+        - NO SYSTEM_ALERT_WINDOW (Overlay)
+        - NO READ_CALL_LOG
+        - NO RECORD_AUDIO
+        - NO INTERNET (100% offline on-device storage)
+        - NO POST_NOTIFICATIONS (app never sends notifications)
+
+        Safe with Google Pay, PhonePe, Paytm, and banking apps.
+    -->
+
+    <application
+        android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.IdenticCheckingCall">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:screenOrientation="portrait">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!--
+            System-bound NotificationListenerService.
+            Runs silently in background without showing any notification from our app.
+            Only reads WhatsApp, WhatsApp Business, and Instagram call notifications.
+        -->
+        <service
+            android:name=".service.CallNotificationListenerService"
+            android:exported="true"
+            android:label="@string/notification_listener_label"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
+    </application>
+
+</manifest>
